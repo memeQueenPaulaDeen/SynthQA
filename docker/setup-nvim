@@ -1,0 +1,106 @@
+LUA
+
+    mkdir -p "$root/lua/lsp"
+}
+
+# Shared defaults are copied to both host and image config trees.
+write_shared_files "$HOST_NVIM"
+write_shared_files "$IMAGE_NVIM"
+
+# The host profile uses the active virtualenv or a project-local .venv.
+cat > "$HOST_NVIM/lua/profiles/host.lua" <<'LUA'
+-- Host-specific behavior. basedpyright normally discovers a project .venv
+-- automatically; VIRTUAL_ENV is also respected when Neovim is launched from
+-- an activated environment.
+local python = nil
+if vim.env.VIRTUAL_ENV then
+    python = vim.env.VIRTUAL_ENV .. "/bin/python"
+else
+    local root = vim.fn.getcwd()
+    local candidate = root .. "/.venv/bin/python"
+    if vim.fn.executable(candidate) == 1 then
+        python = candidate
+    end
+end
+
+if python and vim.fn.executable(python) == 1 then
+    vim.lsp.config("basedpyright", {
+        settings = { python = { pythonPath = python } },
+    })
+end
+LUA
+
+# Image-owned profile: it is deliberately outside the host-mounted directories.
+cat > "$IMAGE_NVIM/lua/profiles/docker.lua" <<'LUA'
+-- Docker-specific settings. The interpreter and LSP executables are installed
+-- in the image, so this profile can safely refer to /opt/venv.
+vim.lsp.config("basedpyright", {
+    settings = {
+        python = {
+            pythonPath = "/opt/venv/bin/python",
+        },
+    },
+})
+LUA
+
+# Host entry point.
+cat > "$HOST_NVIM/init.lua" <<'LUA'
+vim.g.mapleader = " "
+vim.g.maplocalleader = " "
+
+require("core.options")
+require("core.keymaps")
+
+local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
+if not vim.uv.fs_stat(lazypath) then
+    vim.fn.system({
+        "git", "clone", "--filter=blob:none",
+        "https://github.com/folke/lazy.nvim.git",
+        "--branch=stable", lazypath,
+    })
+end
+vim.opt.rtp:prepend(lazypath)
+
+require("lazy").setup(require("plugins"), {
+    lockfile = vim.fn.stdpath("data") .. "/lazy-lock.json",
+    checker = { enabled = true, notify = false },
+    change_detection = { notify = false },
+})
+
+LUA
+
+# Image entry point: same shared core/plugins, but image-owned Docker profile.
+cat > "$IMAGE_NVIM/init.lua" <<'LUA'
+vim.g.mapleader = " "
+vim.g.maplocalleader = " "
+
+require("core.options")
+require("core.keymaps")
+
+local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
+if not vim.uv.fs_stat(lazypath) then
+    vim.fn.system({
+        "git", "clone", "--filter=blob:none",
+        "https://github.com/folke/lazy.nvim.git",
+        "--branch=stable", lazypath,
+    })
+end
+vim.opt.rtp:prepend(lazypath)
+
+require("lazy").setup(require("plugins"), {
+    lockfile = vim.fn.stdpath("data") .. "/lazy-lock.json",
+    checker = { enabled = true, notify = false },
+    change_detection = { notify = false },
+})
+
+LUA
+
+# The image config needs the shared LSP module directory too.
+mkdir -p "$IMAGE_NVIM/lua/lsp" "$HOST_NVIM/lua/lsp"
+
+echo "Neovim configuration created:"
+echo "  Host config:  $HOST_NVIM"
+echo "  Image config: $IMAGE_NVIM"
+echo
+echo "The Docker image owns init.lua and lua/profiles/docker.lua."
+echo "start.sh mounts host lua/core, lua/plugins, and lua/lsp; the Docker profile stays image-owned."
